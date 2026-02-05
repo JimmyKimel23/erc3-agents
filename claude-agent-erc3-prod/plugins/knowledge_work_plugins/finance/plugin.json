@@ -1,0 +1,29 @@
+{
+  "name": "finance",
+  "version": "1.0.0",
+  "description": "Financial analysis and budget management tools for corporate projects",
+  "category": "knowledge-work",
+  "author": "ERC3 Agent Team",
+  "tools": [
+    "calculate_project_cost",
+    "calculate_budget_utilization",
+    "forecast_project_budget",
+    "calculate_employee_cost",
+    "generate_financial_report",
+    "calculate_profit_margin",
+    "analyze_cost_trends",
+    "calculate_billable_hours"
+  ],
+  "dependencies": [
+    "time_search",
+    "time_summary_by_project",
+    "time_summary_by_employee",
+    "employees_get",
+    "projects_get"
+  ],
+  "metadata": {
+    "tags": ["finance", "budget", "cost-analysis", "reporting"],
+    "requires_api_version": "1.0",
+    "enabled_by_default": true
+  }
+}

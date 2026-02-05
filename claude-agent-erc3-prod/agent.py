@@ -15,6 +15,7 @@ from dotenv import load_dotenv
 from anthropic import Anthropic, RateLimitError
 from erc3 import ERC3, ApiException
 from evolution.versioner import Versioner
+from plugins import create_plugin_loader
 
 # Исправление SSL для macOS
 os.environ['SSL_CERT_FILE'] = certifi.where()
@@ -846,12 +847,14 @@ RULEBOOK_SECTIONS = {
 
 
 class ToolExecutor:
-    def __init__(self, api_client, rulebook_sections: dict = None):
+    def __init__(self, api_client, rulebook_sections: dict = None, plugin_loader=None):
         self.api = api_client
         self.task_completed = False
         self.completion_summary = None
         # Используем переданные sections или дефолтные
         self.rulebook_sections = rulebook_sections or RULEBOOK_SECTIONS
+        # Plugin loader for executing plugin tools
+        self.plugin_loader = plugin_loader
 
     def _get_rulebook(self, section: str = "all") -> str:
         """Возвращает секцию rulebook или все секции"""
@@ -866,6 +869,22 @@ class ToolExecutor:
             if tool_name == "get_rulebook":
                 section = tool_input.get("section", "all")
                 return json.dumps({"rulebook": self._get_rulebook(section)})
+
+            # Check if this is a plugin tool
+            if self.plugin_loader and self.plugin_loader.is_plugin_tool(tool_name):
+                # Initialize plugin executors if not already done
+                if not self.plugin_loader.plugin_executors:
+                    # Load finance plugin executor
+                    try:
+                        from plugins.knowledge_work_plugins.finance import FinanceToolExecutor
+                        self.plugin_loader.plugin_executors['finance'] = FinanceToolExecutor(self)
+                    except ImportError as e:
+                        return json.dumps({"error": f"Failed to load finance plugin: {e}"})
+
+                result = self.plugin_loader.execute_plugin_tool(tool_name, tool_input)
+                if result:
+                    return json.dumps(result)
+                return json.dumps({"error": f"Plugin tool '{tool_name}' execution failed"})
 
             # Map tool names to API endpoints
             endpoint_map = {
@@ -1634,6 +1653,30 @@ class ERC3Agent:
             self.rulebook_sections = RULEBOOK_SECTIONS
             print("Using default config (no evolution)")
 
+        # Load plugins (executors will be initialized later when ToolExecutor is created)
+        self.plugin_loader = create_plugin_loader()
+        try:
+            # Load plugin definitions (tools) without initializing executors yet
+            plugins = self.plugin_loader.discover_plugins()
+            plugin_tools = []
+            for plugin in plugins:
+                if plugin.get('metadata', {}).get('enabled_by_default', True):
+                    # Import and get tools
+                    parts = plugin['full_name'].split('/')
+                    module_name = f"plugins.{parts[0].replace('-', '_')}.{parts[1].replace('-', '_')}"
+                    try:
+                        plugin_module = __import__(module_name, fromlist=['get_tools'])
+                        if hasattr(plugin_module, 'get_tools'):
+                            plugin_tools.extend(plugin_module.get_tools())
+                    except ImportError as e:
+                        print(f"Warning: Could not import plugin {plugin['full_name']}: {e}")
+
+            if plugin_tools:
+                self.tools = self.tools + plugin_tools
+                print(f"Loaded {len(plugins)} plugin(s) with {len(plugin_tools)} additional tools")
+        except Exception as e:
+            print(f"Warning: Failed to load plugins: {e}")
+
     def _compress_history(self, messages: list) -> list:
         """Сжать историю, сохранив task + последние N turns"""
         if len(messages) <= MAX_HISTORY_TURNS * 2 + 1:
@@ -1684,8 +1727,8 @@ class ERC3Agent:
     def solve_task(self, task, api_client) -> dict:
         """Solve a single task using Claude with tool use"""
 
-        # Передаём rulebook_sections в executor
-        executor = ToolExecutor(api_client, self.rulebook_sections)
+        # Передаём rulebook_sections и plugin_loader в executor
+        executor = ToolExecutor(api_client, self.rulebook_sections, self.plugin_loader)
 
         messages = [
             {"role": "user", "content": f"TASK: {task.task_text}\n\nComplete this task for the company system."}
